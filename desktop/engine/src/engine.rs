@@ -1,21 +1,70 @@
-//! Engine handle: owns a worker thread that runs the bridge (the simulator
-//! in Phase 2) independently of any window, and publishes snapshots.
+//! Engine handle: owns a worker thread that runs the bridge (real ESP32 link
+//! or simulator) independently of any window, and publishes snapshots.
 
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::model::{PhoneCommand, Snapshot};
+use crate::bridge::Bridge;
+use crate::model::{PhoneCommand, PhoneError, Snapshot};
 use crate::simulator::{SimOptions, Simulator};
+use crate::transport::LinkEvent;
 
 const TICK: Duration = Duration::from_millis(250);
+
+/// Which backend the engine drives.
+#[derive(Clone, Debug)]
+pub enum Mode {
+    /// Real ESP32 over USB serial; `saved_port` is tried first.
+    Device { saved_port: String },
+    Simulated(SimOptions),
+}
 
 enum Message {
     Start,
     Stop,
-    Phone(PhoneCommand, Sender<Result<(), String>>),
+    Phone(PhoneCommand, Sender<Result<(), PhoneError>>),
+    Link(u64, LinkEvent),
     Shutdown,
+}
+
+enum Backend {
+    Device(Bridge),
+    Sim(Simulator),
+}
+
+impl Backend {
+    fn start(&mut self, now: Instant) {
+        match self {
+            Self::Device(b) => b.start(now),
+            Self::Sim(s) => s.start(now),
+        }
+    }
+    fn stop(&mut self) {
+        match self {
+            Self::Device(b) => b.stop(),
+            Self::Sim(s) => s.stop(),
+        }
+    }
+    fn tick(&mut self, now: Instant) {
+        match self {
+            Self::Device(b) => b.tick(now),
+            Self::Sim(s) => s.tick(now),
+        }
+    }
+    fn command(&mut self, command: PhoneCommand, now: Instant) -> Result<(), PhoneError> {
+        match self {
+            Self::Device(b) => b.command(command, now),
+            Self::Sim(s) => s.command(command, now),
+        }
+    }
+    fn snapshot(&self, now: Instant) -> Snapshot {
+        match self {
+            Self::Device(b) => b.snapshot(now),
+            Self::Sim(s) => s.snapshot(now),
+        }
+    }
 }
 
 pub struct Engine {
@@ -27,17 +76,26 @@ pub struct Engine {
 impl Engine {
     /// Starts the worker. `on_change` is called from the worker thread each
     /// time the snapshot changes (at most once per tick, i.e. ≤ 4 Hz).
-    pub fn spawn(options: SimOptions, on_change: impl Fn(&Snapshot) + Send + 'static) -> Self {
+    pub fn spawn(mode: Mode, on_change: impl Fn(&Snapshot) + Send + 'static) -> Self {
         let (tx, rx) = mpsc::channel();
         let snapshot = Arc::new(Mutex::new(Snapshot {
-            simulated: true,
+            simulated: matches!(mode, Mode::Simulated(_)),
             ..Snapshot::default()
         }));
         let shared = Arc::clone(&snapshot);
+        let link_tx = tx.clone();
         let worker = std::thread::Builder::new()
             .name("engine".into())
             .spawn(move || {
-                let mut sim = Simulator::new(options);
+                let mut sim = match mode {
+                    Mode::Device { saved_port } => {
+                        let notify = move |generation, event| {
+                            let _ = link_tx.send(Message::Link(generation, event));
+                        };
+                        Backend::Device(Bridge::new(saved_port, Arc::new(notify)))
+                    }
+                    Mode::Simulated(options) => Backend::Sim(Simulator::new(options)),
+                };
                 loop {
                     let now = Instant::now();
                     // Replies are sent after the snapshot is published, so a caller
@@ -45,11 +103,11 @@ impl Engine {
                     let mut reply_after = None;
                     match rx.recv_timeout(TICK) {
                         Ok(Message::Start) => {
-                            tracing::info!("bridge start (simulated)");
+                            tracing::info!("bridge start");
                             sim.start(now);
                         }
                         Ok(Message::Stop) => {
-                            tracing::info!("bridge stop (simulated)");
+                            tracing::info!("bridge stop");
                             sim.stop();
                         }
                         Ok(Message::Phone(command, reply)) => {
@@ -59,6 +117,11 @@ impl Engine {
                                 tracing::warn!(%err, "phone command refused");
                             }
                             reply_after = Some((reply, result));
+                        }
+                        Ok(Message::Link(generation, event)) => {
+                            if let Backend::Device(bridge) = &mut sim {
+                                bridge.on_link_event(generation, event, Instant::now());
+                            }
                         }
                         Ok(Message::Shutdown) | Err(RecvTimeoutError::Disconnected) => {
                             sim.stop();
@@ -111,14 +174,14 @@ impl Engine {
         let _ = self.tx.send(Message::Stop);
     }
 
-    pub fn phone_command(&self, command: PhoneCommand) -> Result<(), String> {
+    pub fn phone_command(&self, command: PhoneCommand) -> Result<(), PhoneError> {
         let (reply, result) = mpsc::channel();
         self.tx
             .send(Message::Phone(command, reply))
-            .map_err(|_| "Engine stopped".to_string())?;
+            .map_err(|_| PhoneError::Unavailable)?;
         result
             .recv_timeout(Duration::from_secs(2))
-            .map_err(|_| "Engine did not answer".to_string())?
+            .map_err(|_| PhoneError::Busy)?
     }
 
     /// Stops the bridge and joins the worker. Also done on drop.
@@ -144,19 +207,19 @@ mod tests {
     #[test]
     fn publishes_changes_and_shuts_down() {
         let (tx, rx) = mpsc::channel();
-        let mut engine = Engine::spawn(SimOptions::default(), move |s| {
+        let mut engine = Engine::spawn(Mode::Simulated(SimOptions::default()), move |s| {
             let _ = tx.send(s.state);
         });
         engine.start();
         let first = rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(first, BridgeState::Connecting);
         assert!(
-            engine.phone_command(PhoneCommand::Pair).is_err(),
+            engine.phone_command(PhoneCommand::Pair { force: false }).is_err(),
             "not connected yet"
         );
         let connected = rx.recv_timeout(Duration::from_secs(3)).unwrap();
         assert_eq!(connected, BridgeState::ConnectedIdle);
-        engine.phone_command(PhoneCommand::Pair).unwrap();
+        engine.phone_command(PhoneCommand::Pair { force: false }).unwrap();
         assert!(engine.snapshot().pairing > 0);
         engine.stop();
         std::thread::sleep(Duration::from_millis(400));

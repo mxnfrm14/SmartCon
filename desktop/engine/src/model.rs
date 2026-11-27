@@ -81,6 +81,9 @@ pub struct Snapshot {
     pub pending: Option<Pending>,
     /// Phone controls are usable (status fresh, < 5 s old).
     pub controls_available: bool,
+    /// Last firmware message (English) and its i18n key when known.
+    pub message: Option<String>,
+    pub message_key: Option<String>,
     /// Data comes from the simulator, not from an ESP32.
     pub simulated: bool,
 }
@@ -97,7 +100,10 @@ impl Snapshot {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(tag = "cmd", rename_all = "camelCase")]
 pub enum PhoneCommand {
-    Pair,
+    Pair {
+        #[serde(default)]
+        force: bool,
+    },
     Cancel,
     Approve,
     Reject,
@@ -115,4 +121,27 @@ pub enum PhoneCommand {
         #[serde(default)]
         force: bool,
     },
+}
+
+/// Why a phone command was refused. Serialized as a camelCase code that the
+/// UI translates (`phoneError.<code>`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PhoneError {
+    /// Bridge stopped, or no fresh status from the firmware.
+    Unavailable,
+    /// A call is active: confirm, then resend with `force`.
+    CallInProgress,
+    UnknownPhone,
+    NoPairingRequest,
+    /// The command queue is full; try again.
+    Busy,
+    /// Simulator only.
+    ListFull,
+}
+
+impl std::fmt::Display for PhoneError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(self, f)
+    }
 }

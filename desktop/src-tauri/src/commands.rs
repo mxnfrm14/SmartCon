@@ -2,7 +2,7 @@
 
 use serde::Serialize;
 use smartcon_engine::settings::SettingsPatch;
-use smartcon_engine::{Engine, PhoneCommand, Snapshot};
+use smartcon_engine::{Engine, PhoneCommand, PhoneError, Snapshot};
 use tauri::{AppHandle, State};
 
 use crate::settings::SettingsView;
@@ -24,10 +24,10 @@ pub fn stop_bridge(state: State<'_, AppState>) {
 }
 
 #[tauri::command]
-pub fn phone_command(state: State<'_, AppState>, command: PhoneCommand) -> Result<(), String> {
+pub fn phone_command(state: State<'_, AppState>, command: PhoneCommand) -> Result<(), PhoneError> {
     state
         .with_engine(|e| e.phone_command(command))
-        .unwrap_or_else(|| Err("Engine stopped".into()))
+        .unwrap_or(Err(PhoneError::Unavailable))
 }
 
 #[tauri::command]

@@ -381,6 +381,7 @@ void bt_app_hf_client_cb(esp_hf_client_cb_event_t event, esp_hf_client_cb_param_
         {
             ESP_LOGI(BT_HF_TAG, "-- signal strength: %d",
                     param->signal_strength.value);
+            phone_manager_indicator(false, param->signal_strength.value);
             break;
         }
 
@@ -388,6 +389,7 @@ void bt_app_hf_client_cb(esp_hf_client_cb_event_t event, esp_hf_client_cb_param_
         {
             ESP_LOGI(BT_HF_TAG, "--battery level %d",
                     param->battery_level.value);
+            phone_manager_indicator(true, param->battery_level.value);
             break;
         }
 

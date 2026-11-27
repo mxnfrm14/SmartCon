@@ -257,6 +257,8 @@ Les charges PCM ont une longueur paire. Les charges SBC peuvent avoir une longue
 
 Les messages de contrôle ont une séquence nulle et une file d’émission dédiée ; ils ne modifient pas le compteur audio. Les commandes ont le format `opcode:u8, force:u8, adresse:6 octets, challenge:u32` ; les huit opérations sont état, appairer, annuler, approuver, refuser, sélectionner, déconnecter et oublier. L’approbation est liée à l’adresse et au challenge courant. L’état JSON contient la liste, le téléphone sélectionné, les connexions des profils et le compte à rebours. Les boutons de gestion sont désactivés après cinq secondes sans état valide.
 
+Optional status fields (added 2026-11-27, still `v:1`): `signal` and `battery` (integers 0–5, the HFP `CIND` signal strength and phone battery level). They are present only while HFP is connected and an indicator has been received, and reset on HFP disconnect. Readers must ignore unknown keys; the Python app does, so it stays compatible.
+
 Les journaux texte partagent le port descendant. Le firmware verrouille la sortie lors de l’envoi d’un paquet pour éviter l’insertion de texte au milieu des données ; le lecteur sépare ces lignes des paquets et conserve les messages ESP32 reconnus dans le journal, sans y copier les charges audio.
 
 ## 9. Tampons, priorités et qualité audio

@@ -35,6 +35,8 @@ static int call_active, call_setup;
 static bool voice_link;
 static int64_t pairing_until, retry_at;
 static char notice[100] = "Ready";
+/* Last HFP signal/battery indicators, -1 when unknown (reset on HFP disconnect). */
+static int signal_level = -1, battery_level = -1;
 static const uint8_t empty[6];
 
 static bool same(const uint8_t *a, const uint8_t *b) { return memcmp(a, b, 6) == 0; }
@@ -163,6 +165,18 @@ static void snapshot(void)
         n += snprintf(json + n, sizeof(json) - n,
             ",\"pending\":{\"address\":\"%s\",\"number\":%lu,\"challenge\":%lu,\"confirmed\":%s}",
             text, (unsigned long)number, (unsigned long)challenge, confirmed ? "true" : "false");
+    }
+    /* Optional v:1 fields, only while HFP is up; older PC apps ignore them. */
+    int signal = __atomic_load_n(&signal_level, __ATOMIC_ACQUIRE);
+    int battery = __atomic_load_n(&battery_level, __ATOMIC_ACQUIRE);
+    bool hfp_ok = hfp_up && allowed(hfp_address);
+    if (hfp_ok && signal >= 0 && signal <= 5) {
+        if (n < 0 || n >= sizeof(json)) return;
+        n += snprintf(json + n, sizeof(json) - n, ",\"signal\":%d", signal);
+    }
+    if (hfp_ok && battery >= 0 && battery <= 5) {
+        if (n < 0 || n >= sizeof(json)) return;
+        n += snprintf(json + n, sizeof(json) - n, ",\"battery\":%d", battery);
     }
     if (n < 0 || n >= sizeof(json)) return;
     n += snprintf(json + n, sizeof(json) - n, "}");
@@ -327,6 +341,8 @@ bool phone_manager_hfp(const uint8_t *address, int state)
         if (same(address, hfp_address)) {
             hfp_busy = hfp_up = voice_link = false;
             call_active = call_setup = 0;
+            __atomic_store_n(&signal_level, -1, __ATOMIC_RELEASE);
+            __atomic_store_n(&battery_level, -1, __ATOMIC_RELEASE);
             audio_serial_mic_rate(0);
         }
         retry_at = esp_timer_get_time() + 10000000;
@@ -485,4 +501,10 @@ void phone_manager_init(void)
     retry_at = esp_timer_get_time() + 5000000;
     visibility();
     ESP_ERROR_CHECK(xTaskCreate(monitor, "phone_policy", 6144, NULL, 4, NULL) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
+}
+
+void phone_manager_indicator(bool battery, int value)
+{
+    if (value < 0 || value > 5) value = -1;
+    __atomic_store_n(battery ? &battery_level : &signal_level, value, __ATOMIC_RELEASE);
 }

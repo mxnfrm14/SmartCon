@@ -5,7 +5,9 @@
 
 use std::time::{Duration, Instant};
 
-use crate::model::{BridgeState, EngineError, ErrorKind, Pending, Phone, PhoneCommand, Snapshot};
+use crate::model::{
+    BridgeState, EngineError, ErrorKind, Pending, Phone, PhoneCommand, PhoneError, Snapshot,
+};
 
 const CONNECT_DELAY: Duration = Duration::from_millis(1500);
 const PAIRING_WINDOW: Duration = Duration::from_secs(60);
@@ -120,21 +122,26 @@ impl Simulator {
         }
     }
 
-    pub fn command(&mut self, command: PhoneCommand, now: Instant) -> Result<(), String> {
+    pub fn command(&mut self, command: PhoneCommand, now: Instant) -> Result<(), PhoneError> {
         if !self.connected(now) {
-            return Err("Bridge is not running".into());
+            return Err(PhoneError::Unavailable);
         }
         let in_call = self.phase(now) == Some(Phase::Call);
         match command {
-            PhoneCommand::Pair => self.pairing = Some((now, now + PAIRING_WINDOW)),
+            PhoneCommand::Pair { force } => {
+                if in_call && !force {
+                    return Err(PhoneError::CallInProgress);
+                }
+                self.pairing = Some((now, now + PAIRING_WINDOW));
+            }
             PhoneCommand::Cancel | PhoneCommand::Reject => {
                 self.pairing = None;
                 self.pending = None;
             }
             PhoneCommand::Approve => {
-                let pending = self.pending.take().ok_or("No pairing request")?;
+                let pending = self.pending.take().ok_or(PhoneError::NoPairingRequest)?;
                 if self.phones.len() >= 6 {
-                    return Err("Phone list is full".into());
+                    return Err(PhoneError::ListFull);
                 }
                 self.phones.push(Phone {
                     address: pending.address.clone(),
@@ -146,23 +153,23 @@ impl Simulator {
             }
             PhoneCommand::Select { address, force } => {
                 if in_call && !force {
-                    return Err("A call is in progress".into());
+                    return Err(PhoneError::CallInProgress);
                 }
                 if !self.phones.iter().any(|p| p.address == address) {
-                    return Err("Unknown phone".into());
+                    return Err(PhoneError::UnknownPhone);
                 }
                 self.selected = Some(address);
                 self.linked = true;
             }
             PhoneCommand::Disconnect { force } => {
                 if in_call && !force {
-                    return Err("A call is in progress".into());
+                    return Err(PhoneError::CallInProgress);
                 }
                 self.linked = false;
             }
             PhoneCommand::Forget { address, force } => {
                 if in_call && !force && self.selected.as_deref() == Some(address.as_str()) {
-                    return Err("A call is in progress".into());
+                    return Err(PhoneError::CallInProgress);
                 }
                 self.phones.retain(|p| p.address != address);
                 if self.selected.as_deref() == Some(address.as_str()) {
@@ -212,6 +219,8 @@ impl Simulator {
             }),
             pending: self.pending.clone(),
             controls_available: connected,
+            message: None,
+            message_key: None,
             simulated: true,
         }
     }
@@ -274,12 +283,12 @@ mod tests {
         let t0 = Instant::now();
         let mut sim = Simulator::new(SimOptions::default());
         assert!(
-            sim.command(PhoneCommand::Pair, t0).is_err(),
+            sim.command(PhoneCommand::Pair { force: false }, t0).is_err(),
             "stopped bridge refuses commands"
         );
         sim.start(t0);
         let t = at(t0, 2_000);
-        sim.command(PhoneCommand::Pair, t).unwrap();
+        sim.command(PhoneCommand::Pair { force: false }, t).unwrap();
         assert_eq!(sim.snapshot(t).pairing, 60);
         sim.tick(at(t0, 5_100));
         let s = sim.snapshot(at(t0, 5_100));
@@ -290,7 +299,7 @@ mod tests {
         assert_eq!(s.pairing, 0);
         assert_eq!(s.selected.as_deref(), Some("5C:F7:E6:AB:CD:EF"));
 
-        sim.command(PhoneCommand::Pair, at(t0, 6_000)).unwrap();
+        sim.command(PhoneCommand::Pair { force: false }, at(t0, 6_000)).unwrap();
         sim.tick(at(t0, 66_000));
         let s = sim.snapshot(at(t0, 66_000));
         assert_eq!(s.pairing, 0);
@@ -332,7 +341,7 @@ mod tests {
         let t0 = Instant::now();
         let mut sim = Simulator::new(SimOptions::default());
         sim.start(t0);
-        sim.command(PhoneCommand::Pair, at(t0, 2_000)).unwrap();
+        sim.command(PhoneCommand::Pair { force: false }, at(t0, 2_000)).unwrap();
         sim.stop();
         sim.start(at(t0, 3_000));
         assert_eq!(sim.snapshot(at(t0, 5_000)).pairing, 0);

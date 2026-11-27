@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { fly } from "svelte/transition";
+  import ConfirmDialog from "./components/ConfirmDialog.svelte";
+  import PairingDialog from "./components/PairingDialog.svelte";
   import { ipc } from "./services/ipc";
   import { app } from "./stores/app.svelte";
   import About from "./views/About.svelte";
@@ -29,6 +31,10 @@
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
+      if (app.confirmation) {
+        app.confirmation.resolve(false);
+        return;
+      }
       if (page === "main") ipc.hidePopup();
       else go(depth[page] === 2 ? "advanced" : "main");
     };
@@ -60,6 +66,13 @@
     </div>
   {/key}
 
+  {#if app.snapshot?.pending && app.snapshot.controlsAvailable}
+    <PairingDialog pending={app.snapshot.pending} />
+  {/if}
+  {#if app.confirmation}
+    <ConfirmDialog confirmation={app.confirmation} />
+  {/if}
+
   {#if app.notice}
     <div class="notice" role="status">{app.notice}</div>
   {/if}
@@ -90,5 +103,6 @@
     background: #3a2430;
     border: 1px solid rgba(240, 62, 62, 0.4);
     font-size: 13px;
+    z-index: 20;
   }
 </style>

@@ -24,8 +24,24 @@ export interface Snapshot {
   pairing: number;
   pending: { address: string; number: number; confirmed: boolean } | null;
   controlsAvailable: boolean;
+  /** Last firmware message (English) and its i18n key when known. */
+  message: string | null;
+  messageKey: string | null;
   simulated: boolean;
 }
+
+/** Phone actions. Approve/reject carry nothing: the engine binds them to the current request. */
+export type PhoneCommand =
+  | { cmd: "pair"; force?: boolean }
+  | { cmd: "cancel" }
+  | { cmd: "approve" }
+  | { cmd: "reject" }
+  | { cmd: "select"; address: string; force?: boolean }
+  | { cmd: "disconnect"; force?: boolean }
+  | { cmd: "forget"; address: string; force?: boolean };
+
+/** Refusal codes from `PhoneError` (engine/src/model.rs). */
+export type PhoneError = "unavailable" | "callInProgress" | "unknownPhone" | "noPairingRequest" | "busy" | "listFull";
 
 export interface SettingsView {
   output: string;
@@ -59,6 +75,7 @@ export const ipc = {
   getSnapshot: () => invoke<Snapshot>("get_snapshot"),
   startBridge: () => invoke<void>("start_bridge"),
   stopBridge: () => invoke<void>("stop_bridge"),
+  phoneCommand: (command: PhoneCommand) => invoke<void>("phone_command", { command }),
   getSettings: () => invoke<SettingsView>("get_settings"),
   updateSettings: (patch: SettingsPatch) => invoke<SettingsView>("update_settings", { patch }),
   setStartWithWindows: (enabled: boolean) => invoke<SettingsView>("set_start_with_windows", { enabled }),

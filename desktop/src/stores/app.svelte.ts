@@ -1,7 +1,27 @@
 // Single reactive store for the popup. The UI only reflects engine events and
 // command results; it never derives bridge state on its own.
-import { t } from "../i18n";
-import { ipc, onSnapshot, type AppInfo, type Devices, type SettingsPatch, type SettingsView, type Snapshot } from "../services/ipc";
+import { t, type MessageKey } from "../i18n";
+import {
+  ipc,
+  onSnapshot,
+  type AppInfo,
+  type Devices,
+  type PhoneCommand,
+  type PhoneError,
+  type SettingsPatch,
+  type SettingsView,
+  type Snapshot,
+} from "../services/ipc";
+
+/** A question shown in the popup (no native dialogs: the popup hides on blur). */
+export interface Confirmation {
+  message: string;
+  confirmLabel: string;
+  danger?: boolean;
+  resolve: (ok: boolean) => void;
+}
+
+const PHONE_ERRORS: PhoneError[] = ["unavailable", "callInProgress", "unknownPhone", "noPairingRequest", "busy", "listFull"];
 
 class AppStore {
   snapshot = $state<Snapshot | null>(null);
@@ -9,6 +29,7 @@ class AppStore {
   devices = $state<Devices>({ outputs: [], inputs: [] });
   info = $state<AppInfo | null>(null);
   notice = $state<string | null>(null);
+  confirmation = $state<Confirmation | null>(null);
   #noticeTimer: ReturnType<typeof setTimeout> | undefined;
 
   async init(): Promise<void> {
@@ -65,6 +86,40 @@ class AppStore {
     } catch (error) {
       this.showNotice(t("notice.saveFailed", { error: String(error) }));
       await this.refreshSettings();
+    }
+  }
+
+  /** Asks in the popup; resolves false if dismissed. */
+  confirm(message: string, confirmLabel: string, danger = false): Promise<boolean> {
+    this.confirmation?.resolve(false);
+    return new Promise((resolve) => {
+      this.confirmation = {
+        message,
+        confirmLabel,
+        danger,
+        resolve: (ok) => {
+          this.confirmation = null;
+          resolve(ok);
+        },
+      };
+    });
+  }
+
+  /** Sends a phone action; during a call, asks before resending with `force`. */
+  async phone(command: PhoneCommand): Promise<void> {
+    try {
+      await ipc.phoneCommand(command);
+    } catch (error) {
+      const code = String(error) as PhoneError;
+      const forced = "force" in command && command.force === true;
+      if (code === "callInProgress" && !forced) {
+        if (await this.confirm(t("phones.callConfirm"), t("phones.continue"), true)) {
+          await this.phone({ ...command, force: true } as PhoneCommand);
+        }
+        return;
+      }
+      const key = PHONE_ERRORS.includes(code) ? (`phoneError.${code}` as MessageKey) : null;
+      this.showNotice(key ? t(key) : t("notice.actionFailed", { error: String(error) }));
     }
   }
 

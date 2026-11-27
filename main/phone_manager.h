@@ -16,3 +16,5 @@ void phone_manager_audio_state(bool connected);
 bool phone_manager_pairing_approved(const uint8_t *address);
 void phone_manager_profile_ready(bool media);
 void phone_manager_media_state(const uint8_t *address, uint16_t handle, bool playing);
+/* HFP CIND indicators (0..5); lock-free, safe from any task. */
+void phone_manager_indicator(bool battery, int value);
