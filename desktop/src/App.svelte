@@ -3,17 +3,19 @@
   import { fly } from "svelte/transition";
   import ConfirmDialog from "./components/ConfirmDialog.svelte";
   import PairingDialog from "./components/PairingDialog.svelte";
-  import { ipc } from "./services/ipc";
+  import { t, type MessageKey } from "./i18n";
+  import { ipc, onDriverDone } from "./services/ipc";
   import { app } from "./stores/app.svelte";
   import About from "./views/About.svelte";
   import Advanced, { type AdvancedPage } from "./views/Advanced.svelte";
   import Devices from "./views/Devices.svelte";
+  import Diagnostics from "./views/Diagnostics.svelte";
   import Main from "./views/Main.svelte";
   import Phones from "./views/Phones.svelte";
   import Preferences from "./views/Preferences.svelte";
 
   type Page = "main" | "advanced" | AdvancedPage;
-  const depth: Record<Page, number> = { main: 0, advanced: 1, phones: 2, devices: 2, preferences: 2, about: 2 };
+  const depth: Record<Page, number> = { main: 0, advanced: 1, phones: 2, devices: 2, preferences: 2, diagnostics: 2, about: 2 };
 
   let page = $state<Page>("main");
   let direction = $state(1);
@@ -23,8 +25,20 @@
     page = next;
   }
 
+  /** The UAC prompt usually closes the popup; the engine keeps the outcome
+   *  and reopens the popup, which shows it on the Diagnostics page. */
+  async function showDriverResult() {
+    const outcome = await ipc.takeDriverResult();
+    if (!outcome) return;
+    const key = `driver.${outcome.kind}` as MessageKey;
+    const ok = outcome.kind === "installed" || outcome.kind === "rebootRequired" || outcome.kind === "notApplied";
+    app.showNotice(outcome.kind === "failed" ? t(key, { code: outcome.code }) : t(key), ok);
+    if (page !== "diagnostics") go("diagnostics");
+  }
+
   onMount(() => {
-    app.init();
+    app.init().then(showDriverResult);
+    const unlistenDriver = onDriverDone(showDriverResult);
     const onFocus = () => {
       app.refreshAppearance();
       app.refreshSettings();
@@ -43,6 +57,7 @@
     return () => {
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("keydown", onKey);
+      unlistenDriver.then((unlisten) => unlisten());
     };
   });
 </script>
@@ -60,6 +75,8 @@
         <Devices onback={() => go("advanced")} />
       {:else if page === "preferences"}
         <Preferences onback={() => go("advanced")} />
+      {:else if page === "diagnostics"}
+        <Diagnostics onback={() => go("advanced")} />
       {:else}
         <About onback={() => go("advanced")} />
       {/if}
@@ -74,7 +91,7 @@
   {/if}
 
   {#if app.notice}
-    <div class="notice" role="status">{app.notice}</div>
+    <div class="notice" class:ok={app.noticeOk} role="status">{app.notice}</div>
   {/if}
 </main>
 
@@ -104,5 +121,9 @@
     border: 1px solid rgba(240, 62, 62, 0.4);
     font-size: 13px;
     z-index: 20;
+  }
+  .notice.ok {
+    background: #1f3326;
+    border-color: rgba(46, 208, 90, 0.4);
   }
 </style>

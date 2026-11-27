@@ -5,6 +5,7 @@
 //! (`cargo test -p smartcon-engine`). The Tauri shell only forwards commands
 //! to [`Engine`] and snapshots back to the UI.
 
+pub mod diagnostics;
 pub mod dsp;
 pub mod engine;
 pub mod logging;

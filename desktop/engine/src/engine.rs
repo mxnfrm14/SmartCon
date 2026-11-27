@@ -7,6 +7,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::bridge::Bridge;
+use crate::diagnostics::{self, Report};
 use crate::model::{PhoneCommand, PhoneError, Snapshot};
 use crate::simulator::{SimOptions, Simulator};
 use crate::transport::LinkEvent;
@@ -26,6 +27,7 @@ enum Message {
     Stop,
     Phone(PhoneCommand, Sender<Result<(), PhoneError>>),
     Link(u64, LinkEvent),
+    Diagnose(Sender<Report>),
     Shutdown,
 }
 
@@ -63,6 +65,13 @@ impl Backend {
         match self {
             Self::Device(b) => b.snapshot(now),
             Self::Sim(s) => s.snapshot(now),
+        }
+    }
+    /// Port held open by the bridge (never probed by diagnostics).
+    fn port(&self) -> Option<&str> {
+        match self {
+            Self::Device(b) => b.port(),
+            Self::Sim(_) => None,
         }
     }
 }
@@ -123,6 +132,12 @@ impl Engine {
                                 bridge.on_link_event(generation, event, Instant::now());
                             }
                         }
+                        // Runs on this thread so the probe never races the bridge
+                        // opening the same port.
+                        Ok(Message::Diagnose(reply)) => {
+                            let report = diagnostics::collect(sim.port(), &sim.snapshot(now));
+                            let _ = reply.send(report);
+                        }
                         Ok(Message::Shutdown) | Err(RecvTimeoutError::Disconnected) => {
                             sim.stop();
                             break;
@@ -182,6 +197,13 @@ impl Engine {
         result
             .recv_timeout(Duration::from_secs(2))
             .map_err(|_| PhoneError::Busy)?
+    }
+
+    /// USB/driver diagnostics (scan + port probe), run on the engine thread.
+    pub fn diagnose(&self) -> Option<Report> {
+        let (reply, result) = mpsc::channel();
+        self.tx.send(Message::Diagnose(reply)).ok()?;
+        result.recv_timeout(Duration::from_secs(10)).ok()
     }
 
     /// Stops the bridge and joins the worker. Also done on drop.

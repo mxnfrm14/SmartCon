@@ -1,5 +1,5 @@
 <script lang="ts" module>
-  export type AdvancedPage = "phones" | "devices" | "preferences" | "about";
+  export type AdvancedPage = "phones" | "devices" | "preferences" | "diagnostics" | "about";
 </script>
 
 <script lang="ts">
@@ -20,6 +20,12 @@
     title={t("advanced.preferences")}
     hint={t("advanced.preferencesHint")}
     onclick={() => onopen("preferences")}
+  />
+  <NavRow
+    icon="usb"
+    title={t("advanced.diagnostics")}
+    hint={t("advanced.diagnosticsHint")}
+    onclick={() => onopen("diagnostics")}
   />
   <hr />
   <NavRow icon="info" title={t("advanced.about")} hint={t("advanced.aboutHint")} onclick={() => onopen("about")} />

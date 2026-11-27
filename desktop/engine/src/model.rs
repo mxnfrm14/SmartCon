@@ -26,6 +26,10 @@ impl BridgeState {
 #[serde(rename_all = "camelCase")]
 pub enum ErrorKind {
     DeviceNotFound,
+    /// The CP210x is plugged in but Windows reports a driver problem.
+    DriverProblem,
+    /// A USB device is plugged in but failed to enumerate (cable/port).
+    ConnectionProblem,
     PortBusy,
     Disconnected,
     Internal,

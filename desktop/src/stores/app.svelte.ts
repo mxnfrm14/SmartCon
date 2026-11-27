@@ -29,6 +29,8 @@ class AppStore {
   devices = $state<Devices>({ outputs: [], inputs: [] });
   info = $state<AppInfo | null>(null);
   notice = $state<string | null>(null);
+  /** Success notices are not styled as errors. */
+  noticeOk = $state(false);
   confirmation = $state<Confirmation | null>(null);
   #noticeTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -64,8 +66,9 @@ class AppStore {
     this.settings = await ipc.getSettings();
   }
 
-  showNotice(text: string): void {
+  showNotice(text: string, ok = false): void {
     this.notice = text;
+    this.noticeOk = ok;
     clearTimeout(this.#noticeTimer);
     this.#noticeTimer = setTimeout(() => (this.notice = null), 4000);
   }

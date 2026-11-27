@@ -159,6 +159,19 @@ fn open_error(name: &str, error: &serialport::Error) -> EngineError {
     }
 }
 
+/// Test open for diagnostics: opens (DTR/RTS low, no ESP32 reset) and closes.
+pub fn probe(name: &str) -> crate::diagnostics::PortProbe {
+    use crate::diagnostics::PortProbe;
+    match open(name) {
+        Ok(port) => {
+            drop(port);
+            PortProbe::Available
+        }
+        Err(err) if err.kind == ErrorKind::PortBusy => PortProbe::Busy,
+        Err(err) => PortProbe::Failed(err.message),
+    }
+}
+
 // ------------------------------------------------------------------- link
 
 /// Handle to a running I/O thread. Dropping it stops the thread and closes the port.

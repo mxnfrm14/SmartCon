@@ -4,7 +4,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export type BridgeState = "stopped" | "connecting" | "connectedIdle" | "callActive" | "mediaActive" | "error";
-export type ErrorKind = "deviceNotFound" | "portBusy" | "disconnected" | "internal";
+export type ErrorKind =
+  | "deviceNotFound"
+  | "driverProblem"
+  | "connectionProblem"
+  | "portBusy"
+  | "disconnected"
+  | "internal";
 
 export interface Phone {
   address: string;
@@ -71,6 +77,53 @@ export interface Appearance {
   onAccent: string;
 }
 
+/** Mirrors `Verdict` in engine/src/diagnostics.rs. */
+export type Verdict =
+  | { kind: "inUseBySmartCon"; port: string }
+  | { kind: "portAvailable"; port: string }
+  | { kind: "portBusy"; port: string }
+  | { kind: "openFailed"; port: string; message: string }
+  | { kind: "noPort" }
+  | { kind: "driverDisabled" }
+  | { kind: "driverError"; code: number }
+  | { kind: "driverMissing" }
+  | { kind: "connectionProblem" }
+  | { kind: "notDetected"; seenBefore: boolean };
+
+export interface UsbDevice {
+  instanceId: string;
+  present: boolean;
+  problem: number | null;
+  port: string | null;
+  name: string | null;
+  service: string | null;
+  driverProvider: string | null;
+  driverVersion: string | null;
+}
+
+export interface DiagnosticsView {
+  report: {
+    verdict: Verdict;
+    device: UsbDevice | null;
+    devices: UsbDevice[];
+    connectionFailures: number;
+    serialPorts: { name: string; usb: string | null }[];
+    bridge: BridgeState;
+    simulated: boolean;
+  };
+  /** Plain-text report for the clipboard. */
+  text: string;
+  driverBundled: boolean;
+  driverInstalling: boolean;
+}
+
+export type DriverOutcome =
+  | { kind: "installed" }
+  | { kind: "rebootRequired" }
+  | { kind: "notApplied" }
+  | { kind: "cancelled" }
+  | { kind: "failed"; code: number };
+
 export const ipc = {
   getSnapshot: () => invoke<Snapshot>("get_snapshot"),
   startBridge: () => invoke<void>("start_bridge"),
@@ -84,7 +137,17 @@ export const ipc = {
   getAppearance: () => invoke<Appearance>("get_appearance"),
   openWindowsCommunications: () => invoke<void>("open_windows_communications"),
   hidePopup: () => invoke<void>("hide_popup"),
+  getDiagnostics: () => invoke<DiagnosticsView>("get_diagnostics"),
+  openLogFolder: () => invoke<void>("open_log_folder"),
+  openDeviceManager: () => invoke<void>("open_device_manager"),
+  openDriverPage: () => invoke<void>("open_driver_page"),
+  installDriver: () => invoke<void>("install_driver"),
+  takeDriverResult: () => invoke<DriverOutcome | null>("take_driver_result"),
 };
+
+export function onDriverDone(handler: () => void): Promise<UnlistenFn> {
+  return listen("driver://done", () => handler());
+}
 
 export function onSnapshot(handler: (snapshot: Snapshot) => void): Promise<UnlistenFn> {
   return listen<Snapshot>("engine://state", (event) => handler(event.payload));

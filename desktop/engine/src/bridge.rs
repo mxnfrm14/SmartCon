@@ -6,6 +6,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::diagnostics;
 use crate::model::{BridgeState, EngineError, ErrorKind, PhoneCommand, PhoneError, Snapshot};
 use crate::phones::PhoneManager;
 use crate::transport::{self, Link, LinkEvent, SendError};
@@ -80,10 +81,8 @@ impl Bridge {
         }
         self.next_attempt = Some(now + RETRY);
         let Some(port) = transport::choose_port(&transport::list_ports(), &self.saved_port) else {
-            self.fail(EngineError {
-                kind: ErrorKind::DeviceNotFound,
-                message: "No SmartCon device found".into(),
-            });
+            // Ask Windows why: driver problem, failed USB connection, or nothing.
+            self.fail(diagnostics::missing_device_error(&diagnostics::scan()));
             return;
         };
         self.generation += 1;

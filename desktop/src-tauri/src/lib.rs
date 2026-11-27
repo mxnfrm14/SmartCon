@@ -4,6 +4,7 @@
 mod accent;
 mod autostart;
 mod commands;
+mod diagnostics;
 mod instance;
 mod popup;
 mod settings;
@@ -65,6 +66,12 @@ pub fn run() {
             commands::get_app_info,
             commands::get_appearance,
             commands::open_windows_communications,
+            diagnostics::get_diagnostics,
+            diagnostics::open_log_folder,
+            diagnostics::open_device_manager,
+            diagnostics::open_driver_page,
+            diagnostics::install_driver,
+            diagnostics::take_driver_result,
             commands::hide_popup,
             commands::quit,
         ])
@@ -85,6 +92,7 @@ pub fn run() {
                 engine: Mutex::new(Some(engine)),
                 settings,
             });
+            app.manage(diagnostics::DriverState::default());
             tray::create(app.handle())?;
             popup::install(app.handle());
             if auto_bridge {
