@@ -20,6 +20,8 @@
   "error.connectionProblem": "A USB device failed to connect. Try another cable or USB port.",
   "error.portBusy": "The device is used by another application.",
   "error.disconnected": "The device was disconnected.",
+  "error.audioOutput": "The audio output could not be opened. Check your speakers or headset.",
+  "error.audioInput": "The microphone could not be opened. Check your microphone or headset.",
   "error.internal": "Something went wrong. See the logs.",
 
   "status.signal": "Signal {level} of 5",
@@ -34,11 +36,17 @@
   "audio.microphone": "Microphone",
   "audio.default": "Windows default",
   "audio.listenOnly": "Listen-only",
+  "audio.notConnected": "{name} (not connected)",
+  "audio.savedDevice": "Saved device",
 
   "toggle.startWithWindows": "Start with Windows",
   "toggle.startWithWindowsLocked": "Can't be changed in a development build",
   "toggle.autoBridge": "Start bridge automatically",
   "toggle.ducking": "Lower other apps during calls",
+  "ducking.waiting": "Waiting for a call",
+  "ducking.active": "Call signalled to Windows",
+  "ducking.disabled": "Turned off in SmartCon",
+  "ducking.unavailable": "Windows can't lower other apps right now. Call audio still plays.",
 
   "action.start": "Start",
   "action.stop": "Stop",

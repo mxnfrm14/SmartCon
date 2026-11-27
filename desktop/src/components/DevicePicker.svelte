@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { t } from "../i18n";
+  import { deviceLabel } from "../services/devices";
+  import type { DeviceEntry } from "../services/ipc";
 
   let {
     value,
@@ -7,16 +8,21 @@
     label,
     disabled = false,
     onchange,
-  }: { value: string; options: string[]; label: string; disabled?: boolean; onchange: (value: string) => void } =
+  }: { value: string; options: DeviceEntry[]; label: string; disabled?: boolean; onchange: (value: string) => void } =
     $props();
 
-  // A saved device that is not plugged in stays visible (and selected).
-  const all = $derived(options.includes(value) ? options : [...options, value]);
+  // "Windows default" first; a saved device that is not plugged in stays
+  // visible (and selected), marked as not connected.
+  const all = $derived.by(() => {
+    const list: DeviceEntry[] = [{ id: "", name: "", available: true }, ...options];
+    if (!list.some((d) => d.id === value)) list.push({ id: value, name: "", available: false });
+    return list;
+  });
 </script>
 
 <select aria-label={label} {disabled} {value} onchange={(e) => onchange(e.currentTarget.value)}>
-  {#each all as option (option)}
-    <option value={option}>{option === "" ? t("audio.default") : option}</option>
+  {#each all as option (option.id)}
+    <option value={option.id}>{deviceLabel(option)}</option>
   {/each}
 </select>
 

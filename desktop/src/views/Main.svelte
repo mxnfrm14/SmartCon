@@ -13,6 +13,10 @@
   const settings = $derived(app.settings);
   const running = $derived(snapshot ? !["stopped", "error"].includes(snapshot.state) : false);
   const canStop = $derived(running || snapshot?.state === "error");
+  // Ducking status for the running bridge (Python's audio status line).
+  // Settings changes apply live, so the status follows the toggle.
+  const ducking = $derived(snapshot?.ducking ?? null);
+  const duckingHint = $derived(ducking && ducking !== "unavailable" ? t(`ducking.${ducking}`) : undefined);
 </script>
 
 <header class="top">
@@ -71,7 +75,17 @@
       settings.startWithWindowsLocked ? t("toggle.startWithWindowsLocked") : undefined,
     )}
     {@render row("link", t("toggle.autoBridge"), settings.autoBridge, (autoBridge) => app.update({ autoBridge }))}
-    {@render row("wave", t("toggle.ducking"), settings.windowsDucking, (windowsDucking) => app.update({ windowsDucking }))}
+    {@render row(
+      "wave",
+      t("toggle.ducking"),
+      settings.windowsDucking,
+      (windowsDucking) => app.update({ windowsDucking }),
+      false,
+      duckingHint,
+    )}
+    {#if ducking === "unavailable"}
+      <p class="warning">{t("ducking.unavailable")}</p>
+    {/if}
   </section>
 {/if}
 
@@ -176,6 +190,11 @@
   }
   .toggle-row span {
     flex: 1;
+  }
+  .warning {
+    margin: -4px 0 0 30px;
+    color: var(--warn);
+    font-size: 12.5px;
   }
 
   .actions {

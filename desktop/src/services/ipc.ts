@@ -10,7 +10,12 @@ export type ErrorKind =
   | "connectionProblem"
   | "portBusy"
   | "disconnected"
+  | "audioOutput"
+  | "audioInput"
   | "internal";
+
+/** Windows ducking controller state while the serial link is open. */
+export type DuckingState = "disabled" | "waiting" | "active" | "unavailable";
 
 export interface Phone {
   address: string;
@@ -33,7 +38,17 @@ export interface Snapshot {
   /** Last firmware message (English) and its i18n key when known. */
   message: string | null;
   messageKey: string | null;
+  ducking: DuckingState | null;
+  /** Audio options the running link uses (live changes show up once applied). */
+  audio: AudioOptions | null;
   simulated: boolean;
+}
+
+/** Endpoint IDs; "" = Windows default. */
+export interface AudioOptions {
+  output: string;
+  microphone: string;
+  listenOnly: boolean;
 }
 
 /** Phone actions. Approve/reject carry nothing: the engine binds them to the current request. */
@@ -50,7 +65,9 @@ export type PhoneCommand =
 export type PhoneError = "unavailable" | "callInProgress" | "unknownPhone" | "noPairingRequest" | "busy" | "listFull";
 
 export interface SettingsView {
+  /** Output endpoint ID; "" = Windows default. */
   output: string;
+  /** Microphone endpoint ID; "" = Windows default. */
   microphone: string;
   noMic: boolean;
   autoBridge: boolean;
@@ -61,9 +78,18 @@ export interface SettingsView {
 
 export type SettingsPatch = Partial<Pick<SettingsView, "output" | "microphone" | "noMic" | "autoBridge" | "windowsDucking">>;
 
+/** An audio endpoint; "Windows default" (id "") is added by the UI. */
+export interface DeviceEntry {
+  id: string;
+  /** Windows friendly name; empty if unknown. */
+  name: string;
+  /** False for a saved device that is unplugged or disabled. */
+  available: boolean;
+}
+
 export interface Devices {
-  outputs: string[];
-  inputs: string[];
+  outputs: DeviceEntry[];
+  inputs: DeviceEntry[];
 }
 
 export interface AppInfo {

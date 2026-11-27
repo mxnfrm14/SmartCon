@@ -1,6 +1,7 @@
 //! IPC commands. Inputs are validated here (typed, `deny_unknown_fields`).
 
 use serde::Serialize;
+use smartcon_engine::audio::devices::{self, Endpoint};
 use smartcon_engine::settings::SettingsPatch;
 use smartcon_engine::{Engine, PhoneCommand, PhoneError, Snapshot};
 use tauri::{AppHandle, State};
@@ -40,7 +41,18 @@ pub fn update_settings(
     state: State<'_, AppState>,
     patch: SettingsPatch,
 ) -> Result<SettingsView, String> {
-    state.settings.update(patch).map(Into::into)
+    let ducking = patch.windows_ducking;
+    let audio = patch.output.is_some() || patch.microphone.is_some() || patch.no_mic.is_some();
+    let settings = state.settings.update(patch)?;
+    // Applied live if the bridge runs (no serial restart), else at the next start.
+    if let Some(enabled) = ducking {
+        state.with_engine(|e| e.set_ducking(enabled));
+    }
+    if audio {
+        let options = settings.audio_options();
+        state.with_engine(|e| e.set_audio(options));
+    }
+    Ok(settings.into())
 }
 
 #[tauri::command]
@@ -52,27 +64,53 @@ pub fn set_start_with_windows(
     Ok(state.settings.get().into())
 }
 
+/// A device in the pickers. "Windows default" (id "") is added by the UI.
 #[derive(Serialize)]
-pub struct Devices {
-    outputs: Vec<String>,
-    inputs: Vec<String>,
+#[serde(rename_all = "camelCase")]
+pub struct DeviceEntry {
+    id: String,
+    /// Windows friendly name; empty if unknown.
+    name: String,
+    /// False for a saved device that is unplugged or disabled.
+    available: bool,
 }
 
-/// Simulated until the audio engine exists (Phase 5). The empty string means
-/// "Windows default", as in the Python settings.
+#[derive(Serialize)]
+pub struct Devices {
+    outputs: Vec<DeviceEntry>,
+    inputs: Vec<DeviceEntry>,
+}
+
+/// Active WASAPI endpoints, re-read each time the popup opens, plus the
+/// saved device when it is not active (shown as not connected).
 #[tauri::command]
-pub fn list_devices() -> Devices {
+pub fn list_devices(state: State<'_, AppState>) -> Devices {
+    let list = devices::list().unwrap_or_else(|e| {
+        tracing::warn!(%e, "cannot list audio devices");
+        Default::default()
+    });
+    let settings = state.settings.get();
+    let entries = |active: Vec<Endpoint>, saved: Option<String>| {
+        let mut entries: Vec<DeviceEntry> = active
+            .into_iter()
+            .map(|e| DeviceEntry {
+                id: e.id,
+                name: e.name,
+                available: true,
+            })
+            .collect();
+        if let Some(saved) = saved.filter(|id| !id.is_empty() && !entries.iter().any(|e| &e.id == id)) {
+            entries.push(DeviceEntry {
+                name: devices::name_of(&saved).unwrap_or_default(),
+                id: saved,
+                available: false,
+            });
+        }
+        entries
+    };
     Devices {
-        outputs: vec![
-            String::new(),
-            "Speakers (Realtek Audio)".into(),
-            "Headset (USB Audio)".into(),
-        ],
-        inputs: vec![
-            String::new(),
-            "Microphone (USB Audio)".into(),
-            "Microphone Array (Realtek)".into(),
-        ],
+        outputs: entries(list.outputs, settings.output_endpoint),
+        inputs: entries(list.inputs, settings.microphone_endpoint),
     }
 }
 

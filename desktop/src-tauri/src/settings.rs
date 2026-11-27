@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use serde::Serialize;
+use smartcon_engine::audio::devices;
 use smartcon_engine::settings::{Settings, SettingsPatch, SettingsStore};
 
 use crate::autostart;
@@ -38,8 +39,9 @@ fn path() -> PathBuf {
 impl SettingsState {
     pub fn load() -> Self {
         let store = SettingsStore::new(path());
-        let current = store.load();
+        let mut current = store.load();
         tracing::info!(path = %store.path().display(), "settings loaded");
+        migrate_devices(&store, &mut current);
         Self {
             store,
             current: Mutex::new(current),
@@ -67,10 +69,31 @@ impl SettingsState {
     }
 }
 
+/// Maps the Python device labels to endpoint IDs once and saves the result.
+/// If Windows can't list the devices now, the Windows default is used for
+/// this run and the mapping is retried at the next launch.
+fn migrate_devices(store: &SettingsStore, settings: &mut Settings) {
+    if !settings.needs_device_migration() {
+        return;
+    }
+    match devices::list() {
+        Ok(list) => {
+            if settings.migrate_devices(&list)
+                && let Err(e) = store.save(settings)
+            {
+                tracing::error!(%e, "cannot save the device mapping");
+            }
+        }
+        Err(e) => tracing::warn!(%e, "cannot list audio devices, device mapping postponed"),
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsView {
+    /// Output endpoint ID ("" = Windows default).
     pub output: String,
+    /// Microphone endpoint ID ("" = Windows default).
     pub microphone: String,
     pub no_mic: bool,
     pub auto_bridge: bool,
@@ -83,8 +106,8 @@ pub struct SettingsView {
 impl From<Settings> for SettingsView {
     fn from(s: Settings) -> Self {
         Self {
-            output: s.output,
-            microphone: s.microphone,
+            output: s.output_endpoint.unwrap_or_default(),
+            microphone: s.microphone_endpoint.unwrap_or_default(),
             no_mic: s.no_mic,
             auto_bridge: s.auto_bridge,
             windows_ducking: s.windows_ducking,

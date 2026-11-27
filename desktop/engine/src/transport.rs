@@ -4,9 +4,13 @@
 //! commands, reads and parses frames, and reports [`LinkEvent`]s. Behaviour
 //! follows `pc/listen.py` `_run_bridge` (DTR/RTS low, 0.1 s read timeout,
 //! 0.2 s write timeout, partial writes are errors, pairing cancelled on a
-//! normal close).
+//! normal close). The same thread runs the Windows ducking controller
+//! (COM MTA), like Python's bridge thread. Audio settings changed while the
+//! link runs reach this thread as [`AudioControl`]s; the port stays open.
 
+use std::cell::RefCell;
 use std::io::{self, Read, Write};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
@@ -15,7 +19,12 @@ use std::time::{Duration, Instant};
 
 use serialport::{SerialPort, SerialPortType};
 
-use crate::model::{EngineError, ErrorKind};
+use crate::audio::ducking::Ducking;
+use crate::audio::feed::{AudioFeed, MEDIA_RATE};
+use crate::audio::sbc::{MediaDecoder, SbcDecoder};
+use crate::audio::mic::{self, Mic};
+use crate::audio::{self, ComGuard, Ring};
+use crate::model::{DuckingState, EngineError, ErrorKind};
 use crate::protocol::{ControlCommand, Opcode, Packet, Parser, Status, decode_status};
 
 pub const BAUD: u32 = 921_600;
@@ -25,11 +34,31 @@ const READ_TIMEOUT: Duration = Duration::from_millis(100);
 const WRITE_TIMEOUT: Duration = Duration::from_millis(200);
 pub const STATUS_POLL: Duration = Duration::from_secs(2);
 pub const COMMAND_QUEUE: usize = 32;
+/// Pending live audio changes (the bridge coalesces them, so few are queued).
+pub const AUDIO_CONTROL_QUEUE: usize = 16;
 /// Commands written per loop turn, like the Python app.
 const COMMANDS_PER_TURN: usize = 8;
 /// Audio activity is reported at most this often per kind.
 const ACTIVITY_EVERY: Duration = Duration::from_millis(200);
 const STATS_EVERY: Duration = Duration::from_secs(5);
+
+/// Live audio change for the running link, applied by the I/O thread
+/// (which owns the ducking session, the render producer and the microphone
+/// sender). Never restarts the serial link.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AudioControl {
+    /// "Windows ducking during calls" changed: off closes the session at once.
+    Ducking(bool),
+    /// The render stream is open on this endpoint (first open or live
+    /// change): the ducking session must use it, so an open one is moved.
+    Endpoint(String),
+    /// The render stream was reopened: drop queued audio and treat the next
+    /// frame as a transition (ring cleared, SBC decoder reset).
+    FlushOutput,
+    /// The capture stream was closed or reopened: drop queued microphone
+    /// blocks so nothing captured before the change is sent.
+    FlushMic,
+}
 
 /// What the I/O thread reports to the engine.
 #[derive(Clone, Debug, PartialEq)]
@@ -38,6 +67,8 @@ pub enum LinkEvent {
     Status(Status),
     /// Audio frames are arriving (throttled). `call` is false for media.
     Activity { call: bool },
+    /// The ducking controller changed state (sent once at start, then on change).
+    Ducking(DuckingState),
     /// The link is closed. `None` after a normal stop.
     Closed(Option<EngineError>),
 }
@@ -178,6 +209,7 @@ pub fn probe(name: &str) -> crate::diagnostics::PortProbe {
 pub struct Link {
     pub port: String,
     commands: SyncSender<ControlCommand>,
+    audio: SyncSender<AudioControl>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -192,15 +224,24 @@ pub enum SendError {
 
 impl Link {
     /// Opens `name` and starts the I/O thread. Errors are returned directly;
-    /// later failures arrive as `LinkEvent::Closed(Some(_))`.
+    /// later failures arrive as `LinkEvent::Closed(Some(_))`. Call voice is
+    /// upsampled into `audio` (the render ring) on the I/O thread; received
+    /// audio drives the `mic` gate, and queued microphone blocks are written
+    /// as `PBMIC01!` frames. `ducking` is the initial "Windows ducking during
+    /// calls" setting; the session opens only once the render endpoint has
+    /// been sent ([`AudioControl::Endpoint`]).
     pub fn open(
         name: &str,
+        audio: Arc<Ring>,
+        mic: Arc<Mic>,
+        ducking: bool,
         notify: impl Fn(LinkEvent) + Send + 'static,
     ) -> Result<Self, EngineError> {
         let port = open(name)?;
         tracing::info!(port = name, "serial port opened");
         notify(LinkEvent::Opened { port: name.into() });
         let (commands, queue) = sync_channel(COMMAND_QUEUE);
+        let (audio_controls, controls) = sync_channel(AUDIO_CONTROL_QUEUE);
         let stop = Arc::new(AtomicBool::new(false));
         let thread = std::thread::Builder::new()
             .name("serial".into())
@@ -208,7 +249,14 @@ impl Link {
                 let stop = Arc::clone(&stop);
                 let name = name.to_owned();
                 move || {
-                    let result = run(port, &queue, &stop, &notify);
+                    // The ducking session is a COM object owned by this thread.
+                    let com = ComGuard::mta();
+                    let endpoint = Rc::new(RefCell::new(None));
+                    let ducking = Ducking::new(ducking, opener(Rc::clone(&endpoint)));
+                    let result = run(port, &queue, &controls, &stop, &notify, audio, &mic, ducking, &endpoint);
+                    drop(com);
+                    // No call audio any more: no microphone data either.
+                    mic.reset_gate();
                     if let Some(err) = &result {
                         tracing::warn!(port = %name, error = %err.message, "serial link closed");
                     } else {
@@ -224,6 +272,7 @@ impl Link {
         Ok(Self {
             port: name.into(),
             commands,
+            audio: audio_controls,
             stop,
             thread: Some(thread),
         })
@@ -234,6 +283,30 @@ impl Link {
             std::sync::mpsc::TrySendError::Full(_) => SendError::Full,
             std::sync::mpsc::TrySendError::Disconnected(_) => SendError::Closed,
         })
+    }
+
+    /// Queues a live audio change for the I/O thread (never blocks).
+    pub fn audio(&self, control: AudioControl) -> Result<(), SendError> {
+        self.audio.try_send(control).map_err(|e| match e {
+            std::sync::mpsc::TrySendError::Full(_) => SendError::Full,
+            std::sync::mpsc::TrySendError::Disconnected(_) => SendError::Closed,
+        })
+    }
+
+    /// A link without port or I/O thread, for bridge tests: returns the
+    /// receiving ends of its command and audio queues.
+    #[cfg(test)]
+    pub(crate) fn detached(port: &str) -> (Self, Receiver<ControlCommand>, Receiver<AudioControl>) {
+        let (commands, queue) = sync_channel(COMMAND_QUEUE);
+        let (audio, controls) = sync_channel(AUDIO_CONTROL_QUEUE);
+        let link = Self {
+            port: port.into(),
+            commands,
+            audio,
+            stop: Arc::new(AtomicBool::new(false)),
+            thread: None,
+        };
+        (link, queue, controls)
     }
 
     /// Normal close: cancels pairing, closes the port, joins the thread.
@@ -273,19 +346,80 @@ fn disconnected(message: String) -> EngineError {
     }
 }
 
+/// Render endpoint as last reported by the bridge (I/O thread only).
+type Endpoint = Rc<RefCell<Option<String>>>;
+
+/// Opens Communications sessions on the current render endpoint.
+fn opener(endpoint: Endpoint) -> audio::ducking::Opener {
+    Box::new(move || match endpoint.borrow().as_deref() {
+        Some(id) => audio::open_communication(id),
+        None => Err("no audio output".into()),
+    })
+}
+
+/// Applies one live audio change on the I/O thread.
+fn apply_audio<D: MediaDecoder>(
+    control: AudioControl,
+    ducking: &mut Ducking,
+    endpoint: &RefCell<Option<String>>,
+    feed: &mut AudioFeed<D>,
+    mic: &Mic,
+) {
+    match control {
+        AudioControl::Ducking(enabled) => {
+            tracing::info!(enabled, "Windows ducking setting changed");
+            ducking.set_enabled(enabled);
+        }
+        AudioControl::Endpoint(id) => {
+            let previous = endpoint.replace(Some(id));
+            if previous.is_some() && previous != *endpoint.borrow() {
+                // Moves an open session: reopened on the new endpoint next tick.
+                ducking.endpoint_changed();
+            }
+        }
+        AudioControl::FlushOutput => feed.flush(),
+        AudioControl::FlushMic => mic.discard(),
+    }
+}
+
 /// I/O loop. Returns `None` after a normal stop, `Some(error)` on failure.
+/// `ducking` is dropped on return (session released on every exit path).
+#[allow(clippy::too_many_arguments)]
 fn run(
     mut port: Port,
     queue: &Receiver<ControlCommand>,
+    controls: &Receiver<AudioControl>,
     stop: &AtomicBool,
     notify: &dyn Fn(LinkEvent),
+    audio: Arc<Ring>,
+    mic: &Mic,
+    mut ducking: Ducking,
+    endpoint: &RefCell<Option<String>>,
 ) -> Option<EngineError> {
+    // Python creates its `MediaDecoder` when the bridge starts and fails
+    // the run if FFmpeg is unusable; same here.
+    let decoder = match SbcDecoder::new() {
+        Ok(decoder) => decoder,
+        Err(e) => {
+            return Some(EngineError {
+                kind: ErrorKind::Internal,
+                message: format!("SBC decoder unavailable: {e}"),
+            });
+        }
+    };
+    let mut feed = AudioFeed::new(Arc::clone(&audio), decoder);
+    // Python: one queue and sequence per bridge run; never send blocks
+    // captured for a previous link.
+    mic.discard();
+    let mut mic_sender = mic::Sender::new();
     let mut parser = Parser::new();
     let mut buf = vec![0u8; 8192];
     let mut last_poll: Option<Instant> = None;
     let mut last_activity = [None::<Instant>; 2]; // [media, call]
     let mut stats = Stats::default();
     let mut last_stats = Instant::now();
+    let mut ducking_state = ducking.state();
+    notify(LinkEvent::Ducking(ducking_state));
     let error = loop {
         if stop.load(Ordering::Relaxed) {
             // Normal close never leaves a pairing window open (Python parity).
@@ -293,6 +427,10 @@ fn run(
             let _ = write_frame(&mut port, &cancel);
             let _ = port.flush();
             break None;
+        }
+        // Live audio changes (device, listen-only, ducking setting).
+        while let Ok(control) = controls.try_recv() {
+            apply_audio(control, &mut ducking, endpoint, &mut feed, mic);
         }
         let now = Instant::now();
         let mut outgoing = Vec::new();
@@ -322,14 +460,19 @@ fn run(
         for packet in parser.feed(&buf[..n]) {
             match packet {
                 Packet::Control(payload) => match decode_status(&payload) {
-                    Some(status) => notify(LinkEvent::Status(status)),
+                    Some(status) => {
+                        // Only validated snapshots drive ducking (Python `control`).
+                        ducking.control(status.ready, status.hfp, status.call, Instant::now());
+                        notify(LinkEvent::Status(status));
+                    }
                     None => stats.invalid_status += 1,
                 },
                 Packet::Call { sequence, .. } | Packet::Media { sequence, .. } => {
                     let call = matches!(packet, Packet::Call { .. });
                     stats.audio(sequence);
-                    let slot = &mut last_activity[usize::from(call)];
                     let now = Instant::now();
+                    route_audio(&packet, mic, &mut feed, now);
+                    let slot = &mut last_activity[usize::from(call)];
                     if slot.is_none_or(|t| now.duration_since(t) >= ACTIVITY_EVERY) {
                         *slot = Some(now);
                         notify(LinkEvent::Activity { call });
@@ -337,17 +480,72 @@ fn run(
                 }
             }
         }
+        // Every turn (≤ ~100 ms: read timeout), like Python's `tick`; waits
+        // for the audio output so the session uses the same endpoint.
+        if endpoint.borrow().is_some() {
+            ducking.tick(Instant::now());
+        }
+        if ducking.state() != ducking_state {
+            ducking_state = ducking.state();
+            notify(LinkEvent::Ducking(ducking_state));
+        }
+        // Microphone frames queued by the capture thread (Python's
+        // `send_microphone` thread; here the same serial thread writes them,
+        // so writes never interleave). Write failures close the link.
+        if let Some(err) = send_microphone(&mut port, mic, &mut mic_sender) {
+            break Some(err);
+        }
         for line in parser.take_log_lines() {
             tracing::info!(target: "esp32", "{line}");
         }
         if last_stats.elapsed() >= STATS_EVERY {
             stats.bad = parser.bad;
-            tracing::debug!(?stats, "serial");
+            let audio = audio.counters();
+            let mic = mic.counters();
+            tracing::debug!(
+                ?stats,
+                sbc_errors = feed.decode_errors(),
+                underruns = audio.underruns,
+                overruns = audio.overruns,
+                mic_captured = mic.captured,
+                mic_sent = mic.sent,
+                mic_dropped = mic.dropped,
+                mic_stale = mic.stale,
+                mic_peak = mic.peak,
+                "serial"
+            );
             last_stats = Instant::now();
         }
     };
     drop(port);
     error
+}
+
+/// One audio packet: updates the microphone gate (call audio opens it,
+/// media closes it at once) and feeds the render ring.
+fn route_audio<D: MediaDecoder>(packet: &Packet, mic: &Mic, feed: &mut AudioFeed<D>, now: Instant) {
+    match packet {
+        Packet::Call { rate, sequence, pcm } => {
+            mic.on_audio(*rate, now);
+            feed.on_audio(*rate, *sequence, pcm, now);
+        }
+        Packet::Media { sequence, sbc } => {
+            mic.on_audio(MEDIA_RATE, now);
+            feed.on_audio(MEDIA_RATE, *sequence, sbc, now);
+        }
+        Packet::Control(_) => {}
+    }
+}
+
+/// Writes every queued microphone block that is still fresh.
+fn send_microphone(port: &mut Port, mic: &Mic, sender: &mut mic::Sender) -> Option<EngineError> {
+    while let Some(frame) = sender.next_frame(mic, Instant::now()) {
+        if let Err(err) = write_frame(port, &frame) {
+            return Some(err);
+        }
+        sender.sent(mic);
+    }
+    None
 }
 
 /// Link counters, logged every 5 s (same names as the Python console output).
@@ -406,6 +604,154 @@ mod tests {
         assert_eq!(choose_port(&others, "COM7").as_deref(), Some("COM7"));
         assert_eq!(choose_port(&others, "COM3"), None);
         assert_eq!(choose_port(&[], "COM3"), None);
+    }
+
+    #[test]
+    fn media_closes_the_mic_gate_and_reaches_the_ring() {
+        use crate::audio::feed::tests::FakeDecoder;
+        let ring = Arc::new(Ring::default());
+        let mic = Mic::new();
+        let mut feed = AudioFeed::new(Arc::clone(&ring), FakeDecoder::default());
+        let t0 = Instant::now();
+        let ms = Duration::from_millis(1);
+        let call = Packet::Call { rate: 16000, sequence: 0, pcm: vec![1, 0] };
+        route_audio(&call, &mic, &mut feed, t0);
+        assert_eq!(mic.gate(t0 + ms), Some(16000));
+        let media = Packet::Media { sequence: 1, sbc: vec![9, 9] };
+        route_audio(&media, &mic, &mut feed, t0 + 2 * ms);
+        // Gate closed at once; the call audio was cleared by the transition.
+        assert_eq!(mic.gate(t0 + 2 * ms), None);
+        assert_eq!(ring.queued(), 2);
+        // Call again: gate reopens.
+        let call = Packet::Call { rate: 16000, sequence: 2, pcm: vec![1, 0] };
+        route_audio(&call, &mic, &mut feed, t0 + 3 * ms);
+        assert_eq!(mic.gate(t0 + 3 * ms), Some(16000));
+    }
+
+    /// Fake Communications session that logs which endpoint it was opened on.
+    struct FakeSession {
+        id: String,
+        closed: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl audio::ducking::CommunicationSession for FakeSession {
+        fn id(&self) -> &str {
+            &self.id
+        }
+        fn pump(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    impl Drop for FakeSession {
+        fn drop(&mut self) {
+            self.closed.borrow_mut().push(self.id.clone());
+        }
+    }
+
+    struct Serial {
+        ducking: Ducking,
+        endpoint: Endpoint,
+        feed: AudioFeed<crate::audio::feed::tests::FakeDecoder>,
+        ring: Arc<Ring>,
+        mic: Mic,
+        opened: Rc<RefCell<Vec<String>>>,
+        closed: Rc<RefCell<Vec<String>>>,
+    }
+
+    /// I/O-thread state with a fake session opener: sessions are named
+    /// after the endpoint they were opened on.
+    fn serial() -> Serial {
+        let endpoint: Endpoint = Rc::new(RefCell::new(None));
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let closed = Rc::new(RefCell::new(Vec::new()));
+        let open: audio::ducking::Opener = Box::new({
+            let endpoint = Rc::clone(&endpoint);
+            let opened = Rc::clone(&opened);
+            let closed = Rc::clone(&closed);
+            move || {
+                let id = endpoint.borrow().clone().ok_or("no audio output")?;
+                opened.borrow_mut().push(id.clone());
+                Ok(Box::new(FakeSession { id, closed: Rc::clone(&closed) }) as Box<dyn audio::ducking::CommunicationSession>)
+            }
+        });
+        let ring = Arc::new(Ring::default());
+        Serial {
+            ducking: Ducking::new(true, open),
+            endpoint,
+            feed: AudioFeed::new(Arc::clone(&ring), crate::audio::feed::tests::FakeDecoder::default()),
+            ring,
+            mic: Mic::new(),
+            opened,
+            closed,
+        }
+    }
+
+    impl Serial {
+        fn apply(&mut self, control: AudioControl) {
+            apply_audio(control, &mut self.ducking, &self.endpoint, &mut self.feed, &self.mic);
+        }
+    }
+
+    #[test]
+    fn output_change_moves_the_ducking_session_to_the_new_endpoint() {
+        let t0 = Instant::now();
+        let mut s = serial();
+        s.apply(AudioControl::Endpoint("A".into()));
+        s.ducking.control(true, true, true, t0);
+        s.ducking.tick(t0);
+        assert_eq!(s.ducking.session_id(), Some("A"));
+        // Same endpoint again (e.g. default -> explicit same device): kept.
+        s.apply(AudioControl::Endpoint("A".into()));
+        assert!(s.closed.borrow().is_empty());
+        s.apply(AudioControl::Endpoint("B".into()));
+        assert_eq!(*s.closed.borrow(), ["A"], "old session released at once");
+        s.ducking.tick(t0 + Duration::from_millis(50));
+        assert_eq!(s.ducking.session_id(), Some("B"));
+        assert_eq!(*s.opened.borrow(), ["A", "B"]);
+    }
+
+    #[test]
+    fn ducking_off_closes_the_session_at_once() {
+        let t0 = Instant::now();
+        let mut s = serial();
+        s.apply(AudioControl::Endpoint("A".into()));
+        s.ducking.control(true, true, true, t0);
+        s.ducking.tick(t0);
+        s.apply(AudioControl::Ducking(false));
+        assert_eq!(*s.closed.borrow(), ["A"]);
+        assert_eq!(s.ducking.state(), DuckingState::Disabled);
+        s.apply(AudioControl::Ducking(true));
+        s.ducking.control(true, true, true, t0 + Duration::from_secs(2));
+        s.ducking.tick(t0 + Duration::from_secs(2));
+        assert_eq!(s.ducking.state(), DuckingState::Active);
+    }
+
+    #[test]
+    fn flush_output_drops_queued_audio_and_resets_the_decoder() {
+        let t0 = Instant::now();
+        let mut s = serial();
+        let media = Packet::Media { sequence: 0, sbc: vec![1, 2] };
+        route_audio(&media, &s.mic, &mut s.feed, t0);
+        assert_eq!(s.ring.queued(), 2);
+        s.apply(AudioControl::FlushOutput);
+        assert_eq!(s.ring.queued(), 0);
+        let media = Packet::Media { sequence: 1, sbc: vec![3] };
+        route_audio(&media, &s.mic, &mut s.feed, t0 + Duration::from_millis(5));
+        assert_eq!(s.ring.queued(), 1, "only audio received after the change");
+    }
+
+    #[test]
+    fn flush_mic_drops_blocks_captured_before_the_change() {
+        let t0 = Instant::now();
+        let mut s = serial();
+        s.mic.on_audio(16000, t0);
+        let mut capture = mic::Capture::new(&s.mic, 1);
+        capture.write(&[0u8; mic::BLOCK_FRAMES * 2], t0);
+        assert_eq!(s.mic.counters().queued, 1);
+        s.apply(AudioControl::FlushMic);
+        let mut sender = mic::Sender::new();
+        assert!(sender.next_frame(&s.mic, t0).is_none(), "no PBMIC01! after the flush");
     }
 
     #[test]

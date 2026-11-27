@@ -61,6 +61,15 @@ class AppStore {
     }
   }
 
+  /** Re-reads the audio devices (hot-plug); called each time the popup gets focus. */
+  async refreshDevices(): Promise<void> {
+    try {
+      this.devices = await ipc.listDevices();
+    } catch {
+      // Keep the previous list.
+    }
+  }
+
   /** Re-reads settings (start with Windows can change outside the app). */
   async refreshSettings(): Promise<void> {
     this.settings = await ipc.getSettings();
@@ -77,6 +86,8 @@ class AppStore {
   async update(patch: SettingsPatch): Promise<void> {
     try {
       this.settings = await ipc.updateSettings(patch);
+      // A saved device that is not connected is listed only while selected.
+      if (patch.output !== undefined || patch.microphone !== undefined) await this.refreshDevices();
     } catch (error) {
       this.showNotice(t("notice.saveFailed", { error: String(error) }));
       await this.refreshSettings();

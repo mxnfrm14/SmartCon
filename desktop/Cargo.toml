@@ -19,3 +19,9 @@ lto = true
 opt-level = "s"
 panic = "abort"
 strip = true
+
+# ffmpeg-sys-next runs bindgen in its build script. Unoptimized, bindgen can
+# overflow the 1 MB main-thread stack of build scripts on Windows (seen when
+# the Tauri crate is in the build graph); optimizing it avoids that.
+[profile.dev.package.bindgen]
+opt-level = 2

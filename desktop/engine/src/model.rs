@@ -32,6 +32,10 @@ pub enum ErrorKind {
     ConnectionProblem,
     PortBusy,
     Disconnected,
+    /// The audio output (selected or default render endpoint) could not be opened or failed.
+    AudioOutput,
+    /// The microphone (selected or default recording device) could not be opened or failed.
+    AudioInput,
     Internal,
 }
 
@@ -64,6 +68,34 @@ pub struct Pending {
     pub confirmed: bool,
 }
 
+/// What the Windows ducking controller is doing for the current link
+/// (Python `DesktopOutput` notices). Ducking means Windows lowers the other
+/// apps while a call is signalled through a silent Communications session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DuckingState {
+    /// "Windows ducking during calls" is off.
+    Disabled,
+    /// Enabled, no call signalled to Windows.
+    Waiting,
+    /// A call is signalled to Windows (Communications session open).
+    Active,
+    /// Opening or feeding the session failed: off for this bridge run;
+    /// playback continues.
+    Unavailable,
+}
+
+/// Audio device options of a bridge run (Phase 5 step 7). Device fields are
+/// endpoint IDs; "" = Windows default.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioOptions {
+    pub output: String,
+    pub microphone: String,
+    /// Listen-only: no capture stream, no `PBMIC01!` frame.
+    pub listen_only: bool,
+}
+
 /// Everything the popup needs, sent as one coalesced event.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -88,6 +120,11 @@ pub struct Snapshot {
     /// Last firmware message (English) and its i18n key when known.
     pub message: Option<String>,
     pub message_key: Option<String>,
+    /// Ducking controller state while the serial link is open.
+    pub ducking: Option<DuckingState>,
+    /// Audio options in use on the open link (live changes show up here once
+    /// applied); `None` while no link is open.
+    pub audio: Option<AudioOptions>,
     /// Data comes from the simulator, not from an ESP32.
     pub simulated: bool,
 }

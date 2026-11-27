@@ -13,7 +13,7 @@ mod tray;
 use std::sync::Mutex;
 
 use smartcon_engine::simulator::SimOptions;
-use smartcon_engine::{Engine, Mode, Snapshot};
+use smartcon_engine::{AudioOptions, Engine, Mode, Snapshot};
 use tauri::{AppHandle, Emitter, Manager, RunEvent};
 
 pub const STATE_EVENT: &str = "engine://state";
@@ -85,7 +85,8 @@ pub fn run() {
             let settings = settings::SettingsState::load();
             let current = settings.get();
             let auto_bridge = current.auto_bridge;
-            let engine = Engine::spawn(engine_mode(current.port), move |snapshot| {
+            let audio = current.audio_options();
+            let engine = Engine::spawn(engine_mode(current.port, current.windows_ducking, audio), move |snapshot| {
                 on_snapshot(&handle, snapshot)
             });
             app.manage(AppState {
@@ -118,7 +119,7 @@ pub fn run() {
 
 /// Real ESP32 by default. `SMARTCON_SIM=1` uses the simulator instead;
 /// `SMARTCON_SIM=error` makes the simulated "Start" fail (error UI).
-fn engine_mode(saved_port: String) -> Mode {
+fn engine_mode(saved_port: String, ducking: bool, audio: AudioOptions) -> Mode {
     match std::env::var("SMARTCON_SIM") {
         Ok(v) if !v.is_empty() && v != "0" => {
             tracing::info!("using the simulator (SMARTCON_SIM={v})");
@@ -126,7 +127,11 @@ fn engine_mode(saved_port: String) -> Mode {
                 fail_start: v == "error",
             })
         }
-        _ => Mode::Device { saved_port },
+        _ => Mode::Device {
+            saved_port,
+            ducking,
+            audio,
+        },
     }
 }
 

@@ -41,7 +41,7 @@
     const unlistenDriver = onDriverDone(showDriverResult);
     const onFocus = () => {
       app.refreshAppearance();
-      app.refreshSettings();
+      app.refreshSettings().then(() => app.refreshDevices());
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;

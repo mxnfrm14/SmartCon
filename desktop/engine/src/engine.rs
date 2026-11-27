@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::bridge::Bridge;
 use crate::diagnostics::{self, Report};
-use crate::model::{PhoneCommand, PhoneError, Snapshot};
+use crate::model::{AudioOptions, PhoneCommand, PhoneError, Snapshot};
 use crate::simulator::{SimOptions, Simulator};
 use crate::transport::LinkEvent;
 
@@ -18,13 +18,21 @@ const TICK: Duration = Duration::from_millis(250);
 #[derive(Clone, Debug)]
 pub enum Mode {
     /// Real ESP32 over USB serial; `saved_port` is tried first.
-    Device { saved_port: String },
+    /// `ducking`: "Windows ducking during calls" at launch; `audio`: device
+    /// selection and listen-only at launch.
+    Device {
+        saved_port: String,
+        ducking: bool,
+        audio: AudioOptions,
+    },
     Simulated(SimOptions),
 }
 
 enum Message {
     Start,
     Stop,
+    SetDucking(bool),
+    SetAudio(AudioOptions),
     Phone(PhoneCommand, Sender<Result<(), PhoneError>>),
     Link(u64, LinkEvent),
     Diagnose(Sender<Report>),
@@ -32,7 +40,7 @@ enum Message {
 }
 
 enum Backend {
-    Device(Bridge),
+    Device(Box<Bridge>),
     Sim(Simulator),
 }
 
@@ -97,11 +105,15 @@ impl Engine {
             .name("engine".into())
             .spawn(move || {
                 let mut sim = match mode {
-                    Mode::Device { saved_port } => {
+                    Mode::Device {
+                        saved_port,
+                        ducking,
+                        audio,
+                    } => {
                         let notify = move |generation, event| {
                             let _ = link_tx.send(Message::Link(generation, event));
                         };
-                        Backend::Device(Bridge::new(saved_port, Arc::new(notify)))
+                        Backend::Device(Box::new(Bridge::new(saved_port, ducking, audio, Arc::new(notify))))
                     }
                     Mode::Simulated(options) => Backend::Sim(Simulator::new(options)),
                 };
@@ -118,6 +130,16 @@ impl Engine {
                         Ok(Message::Stop) => {
                             tracing::info!("bridge stop");
                             sim.stop();
+                        }
+                        Ok(Message::SetDucking(enabled)) => {
+                            if let Backend::Device(bridge) = &mut sim {
+                                bridge.set_ducking(enabled);
+                            }
+                        }
+                        Ok(Message::SetAudio(options)) => {
+                            if let Backend::Device(bridge) = &mut sim {
+                                bridge.set_audio(options, now);
+                            }
                         }
                         Ok(Message::Phone(command, reply)) => {
                             tracing::info!(?command, "phone command");
@@ -187,6 +209,19 @@ impl Engine {
 
     pub fn stop(&self) {
         let _ = self.tx.send(Message::Stop);
+    }
+
+    /// "Windows ducking during calls" changed; applied at once if the bridge
+    /// runs (no serial restart), else at the next start.
+    pub fn set_ducking(&self, enabled: bool) {
+        let _ = self.tx.send(Message::SetDucking(enabled));
+    }
+
+    /// Device selection or listen-only changed; applied live if the bridge
+    /// runs (only the affected audio stream is reopened, rapid changes are
+    /// coalesced), else at the next start.
+    pub fn set_audio(&self, options: AudioOptions) {
+        let _ = self.tx.send(Message::SetAudio(options));
     }
 
     pub fn phone_command(&self, command: PhoneCommand) -> Result<(), PhoneError> {

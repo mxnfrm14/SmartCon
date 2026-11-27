@@ -2,21 +2,25 @@
   import Icon, { type IconName } from "../components/Icon.svelte";
   import SubHeader from "../components/SubHeader.svelte";
   import { t } from "../i18n";
+  import { deviceLabel } from "../services/devices";
+  import type { DeviceEntry } from "../services/ipc";
   import { app } from "../stores/app.svelte";
 
   let { onback }: { onback: () => void } = $props();
+
+  const withDefault = (devices: DeviceEntry[]) => [{ id: "", name: "", available: true }, ...devices];
 </script>
 
 <SubHeader title={t("advanced.devices")} {onback} />
 
-{#snippet group(title: string, icon: IconName, devices: string[], selected: string)}
+{#snippet group(title: string, icon: IconName, devices: DeviceEntry[], selected: string)}
   <h2>{title}</h2>
   <ul>
-    {#each devices as device (device)}
-      <li class:selected={device === selected}>
+    {#each withDefault(devices) as device (device.id)}
+      <li class:selected={device.id === selected} class:missing={!device.available}>
         <Icon name={icon} size={18} />
-        <span>{device === "" ? t("audio.default") : device}</span>
-        {#if device === selected}<Icon name="check" size={16} />{/if}
+        <span>{deviceLabel(device)}</span>
+        {#if device.id === selected}<Icon name="check" size={16} />{/if}
       </li>
     {/each}
   </ul>
@@ -53,5 +57,8 @@
   }
   .selected :global(svg) {
     color: var(--accent);
+  }
+  .missing span {
+    color: var(--text-secondary);
   }
 </style>

@@ -221,6 +221,8 @@ impl Simulator {
             controls_available: connected,
             message: None,
             message_key: None,
+            ducking: None,
+            audio: None,
             simulated: true,
         }
     }
