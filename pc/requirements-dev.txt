@@ -1,0 +1,2 @@
+-r requirements-desktop.txt
+ruff>=0.8,<1

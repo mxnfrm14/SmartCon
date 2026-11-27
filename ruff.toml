@@ -1,0 +1,13 @@
+# Lint-only config for the Python PC app (pc/). No auto-format is enforced.
+target-version = "py312"
+line-length = 120
+include = ["pc/**/*.py"]
+
+[lint]
+# Real bugs only: syntax/runtime errors, pyflakes, bugbear.
+select = ["E9", "F", "B"]
+ignore = ["B904"]  # raise-from style, not a bug
+
+[lint.per-file-ignores]
+# Tests deliberately define closures inside loops and use them within the same iteration.
+"pc/test_*.py" = ["B023"]
