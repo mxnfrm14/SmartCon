@@ -1,0 +1,77 @@
+{
+  "app.name": "SmartCon",
+  "app.settings": "Settings",
+
+  "state.stopped": "Stopped",
+  "state.connecting": "Connecting…",
+  "state.connectedIdle": "Connected",
+  "state.callActive": "Connected",
+  "state.mediaActive": "Connected",
+  "state.error": "Error",
+
+  "activity.stopped": "Bridge is off",
+  "activity.connecting": "Waiting for the phone",
+  "activity.idle": "Waiting for audio",
+  "activity.call": "Call in progress",
+  "activity.media": "Audio active",
+
+  "error.deviceNotFound": "SmartCon device not found. Check the USB cable.",
+  "error.portBusy": "The device is used by another application.",
+  "error.disconnected": "The device was disconnected.",
+  "error.internal": "Something went wrong. See the logs.",
+
+  "status.signal": "Signal {level} of 5",
+  "status.battery": "Phone battery {level} of 5",
+  "status.noPhone": "No phone",
+
+  "diagram.phone": "iPhone",
+  "diagram.pc": "Windows PC",
+
+  "audio.title": "Audio setup",
+  "audio.output": "Audio output",
+  "audio.microphone": "Microphone",
+  "audio.default": "Windows default",
+  "audio.listenOnly": "Listen-only",
+
+  "toggle.startWithWindows": "Start with Windows",
+  "toggle.startWithWindowsLocked": "Can't be changed in a development build",
+  "toggle.autoBridge": "Start bridge automatically",
+  "toggle.ducking": "Lower other apps during calls",
+
+  "action.start": "Start",
+  "action.stop": "Stop",
+  "action.hide": "Hide",
+  "action.more": "More settings…",
+  "action.back": "Back",
+
+  "advanced.title": "Advanced settings",
+  "advanced.phones": "Authorized phones",
+  "advanced.phonesHint": "Manage paired phones",
+  "advanced.devices": "Audio devices",
+  "advanced.devicesHint": "View detected devices",
+  "advanced.preferences": "Preferences",
+  "advanced.preferencesHint": "Advanced options",
+  "advanced.about": "About",
+  "advanced.aboutHint": "Version and information",
+
+  "phones.empty": "No authorized phone yet.",
+  "phones.unavailable": "Start the bridge to see the phones stored on the device.",
+  "phones.active": "Active",
+  "phones.count": "{count} of 6 phones",
+
+  "devices.outputs": "Outputs",
+  "devices.inputs": "Inputs",
+
+  "prefs.listenOnly": "Listen-only mode",
+  "prefs.listenOnlyHint": "Don't send the PC microphone to the phone",
+  "prefs.communications": "Windows communications settings",
+  "prefs.communicationsHint": "Choose how Windows lowers other sounds during calls",
+
+  "about.version": "Version {version}",
+  "about.simulated": "Simulated data — no device connected",
+  "about.debug": "Development build",
+  "about.description": "Bridges your iPhone's calls and audio to this PC over Bluetooth and USB.",
+
+  "notice.saveFailed": "Couldn't save the setting: {error}",
+  "notice.actionFailed": "{error}"
+}

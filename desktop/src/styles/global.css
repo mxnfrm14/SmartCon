@@ -1,0 +1,71 @@
+/* Windows 11 dark flyout, after concept.png. --accent is overwritten at runtime
+   with the user's Windows accent colour. */
+:root {
+  --accent: #1f7aff;
+  --on-accent: #ffffff;
+  --bg: #151c2e;
+  --bg-gradient: linear-gradient(180deg, #1b2440 0%, #141a2b 100%);
+  --surface: rgba(255, 255, 255, 0.045);
+  --surface-hover: rgba(255, 255, 255, 0.08);
+  --surface-strong: rgba(255, 255, 255, 0.1);
+  --border: rgba(255, 255, 255, 0.09);
+  --text: #f3f5fa;
+  --text-secondary: #a9b3c7;
+  --text-disabled: #6b7488;
+  --ok: #2ed05a;
+  --warn: #f5b02e;
+  --danger: #f03e3e;
+  --idle: #8a93a6;
+  --radius: 12px;
+  --radius-small: 8px;
+  color-scheme: dark;
+  font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  font-size: 14px;
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  /* Transparent window: the panel draws the rounded corners. */
+  background: transparent;
+  overflow: hidden;
+}
+
+button,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: default;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+:root.paused *,
+:root.paused *::before,
+:root.paused *::after {
+  animation-play-state: paused !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

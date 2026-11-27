@@ -1,0 +1,6 @@
+node_modules/
+dist/
+target/
+# Machine-specific Cargo settings (e.g. target-dir on another drive)
+.cargo/config.toml
+src-tauri/gen/

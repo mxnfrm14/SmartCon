@@ -1,0 +1,94 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import { fly } from "svelte/transition";
+  import { ipc } from "./services/ipc";
+  import { app } from "./stores/app.svelte";
+  import About from "./views/About.svelte";
+  import Advanced, { type AdvancedPage } from "./views/Advanced.svelte";
+  import Devices from "./views/Devices.svelte";
+  import Main from "./views/Main.svelte";
+  import Phones from "./views/Phones.svelte";
+  import Preferences from "./views/Preferences.svelte";
+
+  type Page = "main" | "advanced" | AdvancedPage;
+  const depth: Record<Page, number> = { main: 0, advanced: 1, phones: 2, devices: 2, preferences: 2, about: 2 };
+
+  let page = $state<Page>("main");
+  let direction = $state(1);
+
+  function go(next: Page) {
+    direction = depth[next] >= depth[page] ? 1 : -1;
+    page = next;
+  }
+
+  onMount(() => {
+    app.init();
+    const onFocus = () => {
+      app.refreshAppearance();
+      app.refreshSettings();
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (page === "main") ipc.hidePopup();
+      else go(depth[page] === 2 ? "advanced" : "main");
+    };
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("keydown", onKey);
+    };
+  });
+</script>
+
+<main class="panel">
+  {#key page}
+    <div class="page" in:fly={{ x: 40 * direction, duration: 160 }}>
+      {#if page === "main"}
+        <Main onmore={() => go("advanced")} />
+      {:else if page === "advanced"}
+        <Advanced onback={() => go("main")} onopen={go} />
+      {:else if page === "phones"}
+        <Phones onback={() => go("advanced")} />
+      {:else if page === "devices"}
+        <Devices onback={() => go("advanced")} />
+      {:else if page === "preferences"}
+        <Preferences onback={() => go("advanced")} />
+      {:else}
+        <About onback={() => go("advanced")} />
+      {/if}
+    </div>
+  {/key}
+
+  {#if app.notice}
+    <div class="notice" role="status">{app.notice}</div>
+  {/if}
+</main>
+
+<style>
+  .panel {
+    position: relative;
+    height: 100%;
+    padding: 16px;
+    overflow: hidden;
+    border-radius: var(--radius);
+    border: 1px solid var(--border);
+    background: var(--bg-gradient), var(--bg);
+  }
+  .page {
+    height: 100%;
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+  .notice {
+    position: absolute;
+    left: 16px;
+    right: 16px;
+    bottom: 16px;
+    padding: 10px 12px;
+    border-radius: var(--radius-small);
+    background: #3a2430;
+    border: 1px solid rgba(240, 62, 62, 0.4);
+    font-size: 13px;
+  }
+</style>
