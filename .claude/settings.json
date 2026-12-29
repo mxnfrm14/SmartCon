@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "ask": [
+      "Bash(idf.py *flash*)",
+      "PowerShell(idf.py *flash*)",
+      "Bash(*esptool*write_flash*)",
+      "PowerShell(*esptool*write_flash*)"
+    ]
+  }
+}
