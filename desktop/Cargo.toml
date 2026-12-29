@@ -25,3 +25,8 @@ strip = true
 # the Tauri crate is in the build graph); optimizing it avoids that.
 [profile.dev.package.bindgen]
 opt-level = 2
+
+# Release build scripts use build-override (opt-level 0 by default), so the
+# same overflow happens in `pnpm tauri build` without this.
+[profile.release.package.bindgen]
+opt-level = 2
